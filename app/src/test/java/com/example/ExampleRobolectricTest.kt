@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -33,7 +34,10 @@ class ExampleRobolectricTest {
     fun `navigates across studio subtitles and settings tabs`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("studio_pick_media_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("studio_server_url_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("studio_server_url_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performTextInput("https://my-whisper.hf.space")
 
         composeRule.onNodeWithTag("nav_editor_tab").performClick()
         composeRule.waitForIdle()
@@ -41,7 +45,8 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("nav_settings_tab").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("theme_option_amoled").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_option_amoled").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_lazy_list")
             .performScrollToNode(hasTestTag("bake_sync_switch"))
         composeRule.onNodeWithTag("bake_sync_switch").assertIsDisplayed()

@@ -30,19 +30,55 @@ data class ExtractedAudioTrackInfo(
     val channelCount: Int,
     val sampleRate: Int
 ) {
+    val shortLabel: String
+        get() = formatTrackLanguage(language, audioIndex)
+
     val displayLabel: String
         get() {
-            val lang = if (language.isBlank() || language == "und") "Track ${audioIndex + 1}" else language.uppercase()
+            val lang = formatTrackLanguage(language, audioIndex)
             val channels = when (channelCount) {
                 1 -> "Mono"
                 2 -> "Stereo"
                 6 -> "5.1"
                 8 -> "7.1"
-                else -> "${channelCount}ch"
+                in 3..16 -> "${channelCount}ch"
+                else -> "Audio"
             }
-            val codec = mimeType.substringAfter("audio/").uppercase()
-            return "$lang · $channels ($codec)"
+            val codec = mimeType.substringAfter("audio/").ifBlank { "AUDIO" }.uppercase()
+            return "Track ${audioIndex + 1} · $lang · $channels ($codec)"
         }
+
+    private fun formatTrackLanguage(raw: String, index: Int): String {
+        val code = raw.trim().lowercase()
+        if (code.isBlank() || code == "und") return "Audio ${index + 1}"
+        return when (code) {
+            "en", "eng" -> "English"
+            "hi", "hin" -> "Hindi"
+            "ja", "jpn" -> "Japanese"
+            "bn", "ben" -> "Bengali"
+            "es", "spa" -> "Spanish"
+            "fr", "fra", "fre" -> "French"
+            "de", "deu", "ger" -> "German"
+            "ko", "kor" -> "Korean"
+            "zh", "zho", "chi" -> "Chinese"
+            "ar", "ara" -> "Arabic"
+            "pt", "por" -> "Portuguese"
+            "ru", "rus" -> "Russian"
+            "it", "ita" -> "Italian"
+            "ta", "tam" -> "Tamil"
+            "te", "tel" -> "Telugu"
+            "ml", "mal" -> "Malayalam"
+            "mr", "mar" -> "Marathi"
+            "ur", "urd" -> "Urdu"
+            "tr", "tur" -> "Turkish"
+            "vi", "vie" -> "Vietnamese"
+            "th", "tha" -> "Thai"
+            "id", "ind" -> "Indonesian"
+            else -> java.util.Locale.forLanguageTag(code).displayLanguage
+                .takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
+                ?: code.uppercase()
+        }
+    }
 }
 
 class VideoRepository(
@@ -258,12 +294,12 @@ class VideoRepository(
                         ""
                     }
                     val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                     } else {
                         2
                     }
                     val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
                     } else {
                         48000
                     }

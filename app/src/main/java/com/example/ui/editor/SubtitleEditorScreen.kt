@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -60,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -204,6 +207,8 @@ fun SubtitleEditorScreen(
                             SyncAndSearchCard(
                                 syncOffsetMs = activeTrack.syncOffsetMs,
                                 searchQuery = searchQuery,
+                                matchCount = filteredCues.size,
+                                totalCount = uiState.cues.size,
                                 onSearchChange = { searchQuery = it },
                                 onNudgeSync = viewModel::nudgeSync,
                                 onResetSync = viewModel::resetSync
@@ -211,16 +216,43 @@ fun SubtitleEditorScreen(
                         }
                     }
 
-                    itemsIndexed(
-                        items = filteredCues,
-                        key = { _, cue -> cue.id }
-                    ) { index, cue ->
-                        CueEditorRow(
-                            cueNumber = index + 1,
-                            cue = cue,
-                            syncOffsetMs = activeTrack?.syncOffsetMs ?: 0L,
-                            onEdit = { editingCue = cue }
-                        )
+                    if (filteredCues.isEmpty() && searchQuery.isNotBlank()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "No cues match \"${searchQuery.trim()}\"",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    TextButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Clear Search")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = filteredCues,
+                            key = { _, cue -> cue.id }
+                        ) { index, cue ->
+                            CueEditorRow(
+                                cueNumber = index + 1,
+                                cue = cue,
+                                syncOffsetMs = activeTrack?.syncOffsetMs ?: 0L,
+                                onEdit = { editingCue = cue }
+                            )
+                        }
                     }
                 }
             }
@@ -257,13 +289,20 @@ fun SubtitleEditorScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.renameSelectedTrack(labelDraft)
-                    renamingTrack = null
-                }) { Text("Save") }
+                Button(
+                    enabled = labelDraft.trim().isNotEmpty(),
+                    onClick = {
+                        viewModel.renameSelectedTrack(labelDraft)
+                        renamingTrack = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { renamingTrack = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { renamingTrack = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
             }
         )
     }
@@ -366,6 +405,8 @@ private fun TrackSelectorCard(
 private fun SyncAndSearchCard(
     syncOffsetMs: Long,
     searchQuery: String,
+    matchCount: Int,
+    totalCount: Int,
     onSearchChange: (String) -> Unit,
     onNudgeSync: (Long) -> Unit,
     onResetSync: () -> Unit
@@ -385,7 +426,10 @@ private fun SyncAndSearchCard(
                     style = MaterialTheme.typography.titleSmall
                 )
                 if (syncOffsetMs != 0L) {
-                    TextButton(onClick = onResetSync) {
+                    TextButton(
+                        onClick = onResetSync,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("Reset")
                     }
                 }
@@ -405,6 +449,9 @@ private fun SyncAndSearchCard(
                 value = searchQuery,
                 onValueChange = onSearchChange,
                 placeholder = { Text("Search subtitle text…") },
+                supportingText = if (searchQuery.isNotBlank()) {
+                    { Text("Showing $matchCount of $totalCount cues") }
+                } else null,
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -413,6 +460,7 @@ private fun SyncAndSearchCard(
                         }
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -477,6 +525,9 @@ private fun CueEditDialog(
     var startMsDraft by remember(cue.id) { mutableStateOf(cue.startMs) }
     var endMsDraft by remember(cue.id) { mutableStateOf(cue.endMs) }
 
+    val trimmedText = textDraft.trim()
+    val hasValidText = trimmedText.isNotEmpty()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit Subtitle Cue") },
@@ -493,48 +544,53 @@ private fun CueEditDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            startMsDraft = (startMsDraft - 100L).coerceAtLeast(0L)
-                            endMsDraft = (endMsDraft - 100L).coerceAtLeast(startMsDraft + 250L)
-                        },
-                        modifier = Modifier.height(48.dp)
-                    ) { Text("Shift -0.1s") }
-                    OutlinedButton(
-                        onClick = {
-                            startMsDraft += 100L
-                            endMsDraft += 100L
-                        },
-                        modifier = Modifier.height(48.dp)
-                    ) { Text("Shift +0.1s") }
+                    val shiftCue: (Long) -> Unit = { delta ->
+                        val dur = (endMsDraft - startMsDraft).coerceAtLeast(250L)
+                        val newStart = (startMsDraft + delta).coerceAtLeast(0L)
+                        startMsDraft = newStart
+                        endMsDraft = newStart + dur
+                    }
+                    OutlinedButton(onClick = { shiftCue(-500L) }, modifier = Modifier.height(48.dp)) { Text("-0.5s") }
+                    OutlinedButton(onClick = { shiftCue(-100L) }, modifier = Modifier.height(48.dp)) { Text("-0.1s") }
+                    OutlinedButton(onClick = { shiftCue(100L) }, modifier = Modifier.height(48.dp)) { Text("+0.1s") }
+                    OutlinedButton(onClick = { shiftCue(500L) }, modifier = Modifier.height(48.dp)) { Text("+0.5s") }
                 }
                 OutlinedTextField(
                     value = textDraft,
                     onValueChange = { textDraft = it },
                     minLines = 2,
                     maxLines = 5,
+                    isError = !hasValidText,
+                    supportingText = if (!hasValidText) {
+                        { Text("Subtitle text cannot be empty") }
+                    } else null,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
             Button(
+                enabled = hasValidText,
                 onClick = {
-                    val trimmed = textDraft.trim()
-                    if (trimmed.isNotEmpty()) {
-                        onSave(cue.copy(startMs = startMsDraft, endMs = endMsDraft, text = trimmed))
-                    }
-                }
+                    onSave(cue.copy(startMs = startMsDraft, endMs = endMsDraft, text = trimmedText))
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onDelete) {
+                TextButton(
+                    onClick = onDelete,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }

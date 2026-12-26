@@ -1,7 +1,10 @@
 package com.example.ui.studio
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Audiotrack
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +56,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -71,8 +78,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.GenerationStatus
@@ -127,10 +137,30 @@ fun SubtitleStudioScreen(
         mutableStateOf(uiState.preferences.serverUrl.isBlank())
     }
     var pendingExportTrackId by remember { mutableStateOf<Long?>(null) }
+    var pendingResumeTrackId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        val resumeId = pendingResumeTrackId
+        pendingResumeTrackId = null
+        viewModel.startGeneration(existingTrackId = resumeId)
+    }
+
+    val startWithNotificationPermission: (Long?) -> Unit = { existingTrackId ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingResumeTrackId = existingTrackId
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startGeneration(existingTrackId = existingTrackId)
         }
     }
 
@@ -202,7 +232,8 @@ fun SubtitleStudioScreen(
                         onSelectMedia = viewModel::selectMedia,
                         onDeleteMedia = viewModel::deleteMedia,
                         onPickNewMedia = { pickMediaLauncher.launch(MEDIA_MIME_TYPES) },
-                        onSelectAudio = viewModel::selectAudioTrack
+                        onSelectAudio = viewModel::selectAudioTrack,
+                        onOpenAudioPicker = viewModel::openAudioTrackPicker
                     )
                 }
 
@@ -219,6 +250,52 @@ fun SubtitleStudioScreen(
                         onSave = { viewModel.saveServerConfig(serverUrlDraft, tokenDraft) },
                         onTest = { viewModel.testServerConnection(serverUrlDraft, tokenDraft) }
                     )
+                }
+
+                val bgJob = uiState.generationProgress
+                if (bgJob != null &&
+                    bgJob.status == GenerationStatus.IN_PROGRESS &&
+                    bgJob.videoUri != uiState.selectedVideo?.uri
+                ) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Running in background: ${bgJob.videoTitle}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${bgJob.currentChunk}/${bgJob.totalChunks} · ${bgJob.stageLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.selectMedia(bgJob.videoUri) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("View")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (uiState.selectedVideo != null) {
@@ -246,7 +323,7 @@ fun SubtitleStudioScreen(
                                     task = task
                                 )
                             },
-                            onStart = { viewModel.startGeneration() },
+                            onStart = { startWithNotificationPermission(null) },
                             onPause = viewModel::pauseGeneration,
                             onImportSubtitles = {
                                 importSubtitlesLauncher.launch(
@@ -259,7 +336,7 @@ fun SubtitleStudioScreen(
                     item {
                         SavedTracksCard(
                             tracks = uiState.savedTracksForVideo,
-                            onResumeTrack = { trackId -> viewModel.startGeneration(existingTrackId = trackId) },
+                            onResumeTrack = { trackId -> startWithNotificationPermission(trackId) },
                             onOpenEditor = onOpenTrackEditor,
                             onExportTrack = { track ->
                                 pendingExportTrackId = track.id
@@ -272,6 +349,54 @@ fun SubtitleStudioScreen(
                 }
             }
         }
+    }
+
+    if (uiState.showAudioTrackPicker && uiState.audioTracks.size > 1) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissAudioTrackPicker,
+            title = { Text("Choose Audio Version") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "This file has ${uiState.audioTracks.size} audio tracks. Select which one to transcribe:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    uiState.audioTracks.forEach { track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { viewModel.selectAudioTrack(track.audioIndex) }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = uiState.selectedAudioIndex == track.audioIndex,
+                                onClick = { viewModel.selectAudioTrack(track.audioIndex) }
+                            )
+                            Column(modifier = Modifier.padding(start = 8.dp)) {
+                                Text(track.displayLabel, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = "${track.sampleRate / 1000} kHz",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::dismissAudioTrackPicker,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Use Selected Audio")
+                }
+            }
+        )
     }
 }
 
@@ -342,6 +467,10 @@ private fun WhisperServerConfigCard(
                         placeholder = { Text("https://your-space.hf.space or http://192.168.1.10:8000") },
                         supportingText = { Text("Hugging Face Space, Google Colab tunnel, or local LAN URL") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Next
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("studio_server_url_input"),
@@ -354,6 +483,7 @@ private fun WhisperServerConfigCard(
                         label = { Text("Access Token (Optional)") },
                         placeholder = { Text("Leave blank if your server has no token") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     )
@@ -425,7 +555,8 @@ private fun MediaAndAudioSelectionCard(
     onSelectMedia: (String) -> Unit,
     onDeleteMedia: (String) -> Unit,
     onPickNewMedia: () -> Unit,
-    onSelectAudio: (Int) -> Unit
+    onSelectAudio: (Int) -> Unit,
+    onOpenAudioPicker: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -508,12 +639,34 @@ private fun MediaAndAudioSelectionCard(
 
                 if (uiState.audioTracks.isNotEmpty()) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Audio track to transcribe:", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (uiState.audioTracks.size > 1) {
+                                    "Multi-Audio (${uiState.audioTracks.size} versions):"
+                                } else {
+                                    "Audio track:"
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        if (uiState.audioTracks.size > 1) {
+                            TextButton(
+                                onClick = onOpenAudioPicker,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Choose Version")
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -627,6 +780,13 @@ private fun WhisperGenerationCard(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp))
                         )
+                        if (isRunning) {
+                            Text(
+                                text = "Running in background with live progress notification.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (activeJob.latestCuePreview.isNotBlank()) {
                             Text(
                                 text = "Latest: \"${activeJob.latestCuePreview.replace('\n', ' ')}\"",
@@ -735,7 +895,10 @@ private fun SavedTracksCard(
                                 )
                             }
                             if (track.status == GenerationStatus.PAUSED || track.status == GenerationStatus.ERROR) {
-                                TextButton(onClick = { onResumeTrack(track.id) }) {
+                                TextButton(
+                                    onClick = { onResumeTrack(track.id) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
                                     Text("Resume")
                                 }
                             }

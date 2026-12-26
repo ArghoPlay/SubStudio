@@ -184,14 +184,23 @@ class AudioChunkExtractor(private val context: Context) {
                     break
                 }
 
-                if (sampleTimeUs >= (startUs - 500_000L)) {
+                val toleranceUs = if (startUs == 0L) 0L else 40_000L
+                if (sampleTimeUs >= (startUs - toleranceUs)) {
                     if (actualStartUs == -1L) {
                         actualStartUs = sampleTimeUs
                     }
                     bufferInfo.offset = 0
                     bufferInfo.size = sampleSize
                     bufferInfo.presentationTimeUs = (sampleTimeUs - actualStartUs).coerceAtLeast(0L)
-                    bufferInfo.flags = extractor.sampleFlags
+                    val sampleFlags = extractor.sampleFlags
+                    var codecFlags = 0
+                    if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    }
+                    if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                        codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                    }
+                    bufferInfo.flags = codecFlags
                     muxer.writeSampleData(muxTrackIdx, buffer, bufferInfo)
                     lastWrittenUs = sampleTimeUs
                 }
@@ -319,7 +328,8 @@ class AudioChunkExtractor(private val context: Context) {
                         outIdx >= 0 -> {
                             val outBuf = codec.getOutputBuffer(outIdx)
                             if (outBuf != null && info.size > 0 && info.presentationTimeUs <= endUs) {
-                                if (info.presentationTimeUs >= startUs - 500_000L) {
+                                val toleranceUs = if (startUs == 0L) 0L else 40_000L
+                                if (info.presentationTimeUs >= startUs - toleranceUs) {
                                     if (actualStartUs == -1L) {
                                         actualStartUs = info.presentationTimeUs
                                     }

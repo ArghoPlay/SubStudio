@@ -14,11 +14,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 
 data class ActiveGenerationProgress(
@@ -51,6 +53,7 @@ class SubtitleGenerationManager(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    private val activeJobToken = AtomicLong(0L)
 
     private val _progress = MutableStateFlow<ActiveGenerationProgress?>(null)
     val progress: StateFlow<ActiveGenerationProgress?> = _progress.asStateFlow()
@@ -60,6 +63,7 @@ class SubtitleGenerationManager(
         videoTitle: String,
         durationMs: Long,
         audioTrackIndex: Int,
+        audioTrackHint: String? = null,
         serverUrl: String,
         authToken: String,
         model: String,
@@ -67,8 +71,24 @@ class SubtitleGenerationManager(
         task: String,
         existingTrackId: Long? = null
     ) {
-        activeJob?.cancel()
+        val jobToken = activeJobToken.incrementAndGet()
+        val previousJob = activeJob
+
+        _progress.value = ActiveGenerationProgress(
+            trackId = existingTrackId ?: 0L,
+            videoUri = videoUri,
+            videoTitle = videoTitle,
+            currentChunk = 0,
+            totalChunks = 1,
+            status = GenerationStatus.IN_PROGRESS,
+            stageLabel = "Preparing audio transcription…"
+        )
+        runCatching { SubtitleTranscriptionService.start(context) }
+
         activeJob = scope.launch {
+            previousJob?.cancelAndJoin()
+            if (activeJobToken.get() != jobToken) return@launch
+
             val wakeLock = runCatching {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SubStudio:WhisperSubtitleJob").apply {
@@ -100,24 +120,29 @@ class SubtitleGenerationManager(
                     1
                 }
 
-                val track: SubtitleTrackEntity = if (trackId > 0L) {
-                    val existing = subtitleDao.getTrackById(trackId)
-                    if (existing != null) {
-                        val targetTotal = maxOf(existing.totalChunks, estimatedChunks)
-                        estimatedChunks = targetTotal
-                        val updated = existing.copy(
-                            status = GenerationStatus.IN_PROGRESS,
-                            errorMessage = null,
-                            totalChunks = targetTotal,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        subtitleDao.updateTrack(updated)
-                        updated
-                    } else {
-                        createNewTrack(videoUri, model, language, audioTrackIndex, estimatedChunks)
-                    }
+                val existingTrack = if (trackId > 0L) subtitleDao.getTrackById(trackId) else null
+                val effectiveAudioTrackIndex = existingTrack?.audioTrackIndex ?: audioTrackIndex
+
+                val track: SubtitleTrackEntity = if (existingTrack != null) {
+                    val targetTotal = maxOf(existingTrack.totalChunks, estimatedChunks)
+                    estimatedChunks = targetTotal
+                    val updated = existingTrack.copy(
+                        status = GenerationStatus.IN_PROGRESS,
+                        errorMessage = null,
+                        totalChunks = targetTotal,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    subtitleDao.updateTrack(updated)
+                    updated
                 } else {
-                    createNewTrack(videoUri, model, language, audioTrackIndex, estimatedChunks)
+                    createNewTrack(
+                        videoUri = videoUri,
+                        model = model,
+                        language = language,
+                        audioTrackIndex = effectiveAudioTrackIndex,
+                        audioTrackHint = audioTrackHint,
+                        totalChunks = estimatedChunks
+                    )
                 }
 
                 trackId = track.id
@@ -145,28 +170,32 @@ class SubtitleGenerationManager(
                     val displayTotal = if (knownDuration) estimatedChunks else maxOf(estimatedChunks, chunkIdx + 1)
                     val totalLabel = if (knownDuration) "$displayTotal" else "$displayTotal+"
 
-                    _progress.value = ActiveGenerationProgress(
-                        trackId = trackId,
-                        videoUri = videoUri,
-                        videoTitle = videoTitle,
-                        currentChunk = chunkIdx + 1,
-                        totalChunks = displayTotal,
-                        status = GenerationStatus.IN_PROGRESS,
-                        stageLabel = "Extracting audio segment ${chunkIdx + 1} of $totalLabel…"
-                    )
+                    if (activeJobToken.get() == jobToken) {
+                        _progress.value = ActiveGenerationProgress(
+                            trackId = trackId,
+                            videoUri = videoUri,
+                            videoTitle = videoTitle,
+                            currentChunk = chunkIdx + 1,
+                            totalChunks = displayTotal,
+                            status = GenerationStatus.IN_PROGRESS,
+                            stageLabel = "Extracting audio segment ${chunkIdx + 1} of $totalLabel…"
+                        )
+                    }
 
                     val extracted = chunkExtractor.extractChunkOrNull(
                         videoUri = parsedUri,
-                        audioTrackIndex = audioTrackIndex,
+                        audioTrackIndex = effectiveAudioTrackIndex,
                         requestedStartMs = requestedStartMs,
                         requestedEndMs = requestedEndMs,
                         outputDir = tempDir,
                         chunkIndex = chunkIdx
                     ) ?: break
 
-                    _progress.value = _progress.value?.copy(
-                        stageLabel = "Transcribing segment ${chunkIdx + 1} of $totalLabel…"
-                    )
+                    if (activeJobToken.get() == jobToken) {
+                        _progress.value = _progress.value?.copy(
+                            stageLabel = "Transcribing segment ${chunkIdx + 1} of $totalLabel…"
+                        )
+                    }
 
                     val cuesResult = try {
                         whisperClient.transcribeChunk(
@@ -213,16 +242,18 @@ class SubtitleGenerationManager(
                         )
                     )
 
-                    _progress.value = ActiveGenerationProgress(
-                        trackId = trackId,
-                        videoUri = videoUri,
-                        videoTitle = videoTitle,
-                        currentChunk = chunkIdx + 1,
-                        totalChunks = estimatedChunks,
-                        status = GenerationStatus.IN_PROGRESS,
-                        stageLabel = "Saved segment ${chunkIdx + 1} of $estimatedChunks locally",
-                        latestCuePreview = shiftedEntities.lastOrNull()?.text.orEmpty()
-                    )
+                    if (activeJobToken.get() == jobToken) {
+                        _progress.value = ActiveGenerationProgress(
+                            trackId = trackId,
+                            videoUri = videoUri,
+                            videoTitle = videoTitle,
+                            currentChunk = chunkIdx + 1,
+                            totalChunks = estimatedChunks,
+                            status = GenerationStatus.IN_PROGRESS,
+                            stageLabel = "Saved segment ${chunkIdx + 1} of $estimatedChunks locally",
+                            latestCuePreview = shiftedEntities.lastOrNull()?.text.orEmpty()
+                        )
+                    }
 
                     if (extracted.reachedEndOfStream) {
                         estimatedChunks = chunkIdx + 1
@@ -243,15 +274,17 @@ class SubtitleGenerationManager(
                     subtitleDao.updateTrack(finishedTrack)
                 }
 
-                _progress.value = ActiveGenerationProgress(
-                    trackId = trackId,
-                    videoUri = videoUri,
-                    videoTitle = videoTitle,
-                    currentChunk = finalTotal,
-                    totalChunks = finalTotal,
-                    status = GenerationStatus.COMPLETED,
-                    stageLabel = "Subtitles saved locally!"
-                )
+                if (activeJobToken.get() == jobToken) {
+                    _progress.value = ActiveGenerationProgress(
+                        trackId = trackId,
+                        videoUri = videoUri,
+                        videoTitle = videoTitle,
+                        currentChunk = finalTotal,
+                        totalChunks = finalTotal,
+                        status = GenerationStatus.COMPLETED,
+                        stageLabel = "Subtitles saved locally!"
+                    )
+                }
             } catch (e: CancellationException) {
                 if (trackId > 0L) {
                     subtitleDao.getTrackById(trackId)?.let { existing ->
@@ -263,10 +296,12 @@ class SubtitleGenerationManager(
                         )
                     }
                 }
-                _progress.value = _progress.value?.copy(
-                    status = GenerationStatus.PAUSED,
-                    stageLabel = "Paused — progress saved locally"
-                )
+                if (activeJobToken.get() == jobToken) {
+                    _progress.value = _progress.value?.copy(
+                        status = GenerationStatus.PAUSED,
+                        stageLabel = "Paused — progress saved locally"
+                    )
+                }
                 throw e
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Subtitle generation failed"
@@ -281,13 +316,17 @@ class SubtitleGenerationManager(
                         )
                     }
                 }
-                _progress.value = _progress.value?.copy(
-                    status = GenerationStatus.ERROR,
-                    stageLabel = "Generation failed",
-                    errorMessage = msg
-                )
+                if (activeJobToken.get() == jobToken) {
+                    _progress.value = _progress.value?.copy(
+                        status = GenerationStatus.ERROR,
+                        stageLabel = "Generation failed",
+                        errorMessage = msg
+                    )
+                }
             } finally {
-                tempDir.listFiles()?.forEach { it.delete() }
+                if (activeJobToken.get() == jobToken) {
+                    tempDir.listFiles()?.forEach { it.delete() }
+                }
                 if (wakeLock?.isHeld == true) {
                     runCatching { wakeLock.release() }
                 }
@@ -310,12 +349,18 @@ class SubtitleGenerationManager(
         model: String,
         language: String,
         audioTrackIndex: Int,
+        audioTrackHint: String?,
         totalChunks: Int
     ): SubtitleTrackEntity {
         val langLabel = if (language == "auto" || language.isBlank()) "Auto" else language.uppercase()
+        val audioSuffix = when {
+            !audioTrackHint.isNullOrBlank() -> " · $audioTrackHint"
+            audioTrackIndex > 0 -> " · Audio ${audioTrackIndex + 1}"
+            else -> ""
+        }
         val track = SubtitleTrackEntity(
             videoUri = videoUri,
-            label = "Whisper $model ($langLabel)",
+            label = "Whisper $model ($langLabel)$audioSuffix",
             languageCode = language,
             sourceType = SubtitleSourceType.WHISPER_HOSTED,
             audioTrackIndex = audioTrackIndex,

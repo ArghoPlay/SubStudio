@@ -41,6 +41,7 @@ data class StudioUiState(
     val selectedVideo: VideoEntity? = null,
     val audioTracks: List<ExtractedAudioTrackInfo> = emptyList(),
     val selectedAudioIndex: Int = 0,
+    val showAudioTrackPicker: Boolean = false,
     val savedTracksForVideo: List<SubtitleTrackEntity> = emptyList(),
     val preferences: UserPreferences = UserPreferences(),
     val serverTestState: ServerTestState = ServerTestState.Idle,
@@ -58,6 +59,7 @@ class StudioViewModel(
     private val selectedVideoUri = MutableStateFlow<String?>(null)
     private val audioTracksFlow = MutableStateFlow<List<ExtractedAudioTrackInfo>>(emptyList())
     private val selectedAudioIndexFlow = MutableStateFlow(0)
+    private val showAudioTrackPickerFlow = MutableStateFlow(false)
     private val serverTestStateFlow = MutableStateFlow<ServerTestState>(ServerTestState.Idle)
 
     private val _messages = MutableSharedFlow<String>()
@@ -71,9 +73,10 @@ class StudioViewModel(
         selectedVideoUri,
         audioTracksFlow,
         selectedAudioIndexFlow,
+        showAudioTrackPickerFlow,
         tracksForSelectedVideo
-    ) { uri, audioTracks, audioIdx, savedTracks ->
-        SelectionBundle(uri, audioTracks, audioIdx, savedTracks)
+    ) { uri, audioTracks, audioIdx, showPicker, savedTracks ->
+        SelectionBundle(uri, audioTracks, audioIdx, showPicker, savedTracks)
     }
 
     val uiState: StateFlow<StudioUiState> = combine(
@@ -89,6 +92,7 @@ class StudioViewModel(
             selectedVideo = selectedVideo,
             audioTracks = bundle.audioTracks,
             selectedAudioIndex = bundle.audioIndex,
+            showAudioTrackPicker = bundle.showAudioTrackPicker,
             savedTracksForVideo = bundle.savedTracks,
             preferences = prefs,
             serverTestState = testState,
@@ -129,7 +133,9 @@ class StudioViewModel(
                 .onSuccess {
                     selectedVideoUri.value = it.uri
                     selectedAudioIndexFlow.value = 0
-                    audioTracksFlow.value = videoRepository.probeAudioTracks(uri)
+                    val probed = videoRepository.probeAudioTracks(uri)
+                    audioTracksFlow.value = probed
+                    showAudioTrackPickerFlow.value = probed.size > 1
                 }
                 .onFailure { _messages.emit(it.localizedMessage ?: "Failed to load media file.") }
         }
@@ -144,12 +150,23 @@ class StudioViewModel(
             if (selectedVideoUri.value == uri) {
                 selectedVideoUri.value = null
                 audioTracksFlow.value = emptyList()
+                showAudioTrackPickerFlow.value = false
             }
         }
     }
 
     fun selectAudioTrack(audioIndex: Int) {
         selectedAudioIndexFlow.value = audioIndex
+    }
+
+    fun openAudioTrackPicker() {
+        if (audioTracksFlow.value.size > 1) {
+            showAudioTrackPickerFlow.value = true
+        }
+    }
+
+    fun dismissAudioTrackPicker() {
+        showAudioTrackPickerFlow.value = false
     }
 
     fun saveServerConfig(url: String, token: String) {
@@ -191,11 +208,18 @@ class StudioViewModel(
             viewModelScope.launch { _messages.emit("Enter your Whisper server URL first.") }
             return
         }
+        val selectedAudio = state.audioTracks.firstOrNull { it.audioIndex == state.selectedAudioIndex }
+        val audioHint = if (state.audioTracks.size > 1 && selectedAudio != null) {
+            "Audio ${selectedAudio.audioIndex + 1}: ${selectedAudio.shortLabel}"
+        } else {
+            null
+        }
         generationManager.startOrResumeGeneration(
             videoUri = media.uri,
             videoTitle = media.title,
             durationMs = media.durationMs,
             audioTrackIndex = state.selectedAudioIndex,
+            audioTrackHint = audioHint,
             serverUrl = serverUrl,
             authToken = state.preferences.authToken,
             model = state.preferences.whisperModel,
@@ -237,6 +261,7 @@ class StudioViewModel(
         val videoUri: String?,
         val audioTracks: List<ExtractedAudioTrackInfo>,
         val audioIndex: Int,
+        val showAudioTrackPicker: Boolean,
         val savedTracks: List<SubtitleTrackEntity>
     )
 
