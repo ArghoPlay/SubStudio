@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">SubStudio</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_editor">Subtitles</string>
+    <string name="nav_settings">Settings</string>
+    <string name="action_pick_media">Pick Media</string>
+    <string name="action_import_subtitles">Import .SRT / .VTT</string>
+    <string name="action_generate_subtitles">Generate Subtitles</string>
+    <string name="action_export_srt">Export .SRT</string>
+    <string name="action_export_vtt">Export .VTT</string>
+    <string name="action_test_connection">Test Server</string>
+    <string name="empty_studio_title">No media files added</string>
+    <string name="empty_studio_subtitle">Pick a local video or audio file to transcribe speech with Whisper and export clean SRT or VTT subtitles.</string>
+    <string name="cd_delete_media">Remove media item</string>
+</resources>

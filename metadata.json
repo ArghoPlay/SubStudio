@@ -1,0 +1,6 @@
+{
+  "name": "SubStudio",
+  "description": "Minimalist subtitle studio for generating, editing, syncing, and exporting SRT and VTT subtitles from local media.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
