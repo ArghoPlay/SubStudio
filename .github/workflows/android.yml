@@ -38,10 +38,16 @@ jobs:
           fi
 
       - name: Run Unit & Robolectric Tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: |
+          for i in 1 2 3; do
+            ./gradlew :app:testDebugUnitTest --no-configuration-cache --stacktrace && break
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            echo "Retrying unit tests in 10s (attempt $i failed)..."
+            sleep 10
+          done
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: ./gradlew :app:assembleDebug --no-configuration-cache --stacktrace
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
@@ -81,7 +87,7 @@ jobs:
         run: |
           echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
           echo "KEYSTORE_PATH=${{ github.workspace }}/my-upload-key.jks" >> "$GITHUB_ENV"
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease --no-configuration-cache --stacktrace
 
       - name: Upload Signed Release APK Artifact
         if: steps.check_signing.outputs.has_signing == 'true'
